@@ -241,6 +241,33 @@ section.rs.alt .advx-body{background:#E4E4E4;}
 .serial i.tag{font-style:normal;font-size:9.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
   color:#A31C12;margin-top:2px;}
 
+/* Out-of-contract drill down inside the lifecycle tables. The detail row is a
+   sibling <tr>, which a sibling combinator cannot reach from a checkbox nested in
+   a cell, so this uses :has(). Wrapped in @supports so that on a browser without
+   :has() the rows stay visible rather than becoming permanently unreachable. */
+.oocx-cell{white-space:nowrap;}
+.oocx-cb{position:absolute;width:1px;height:1px;opacity:0;margin:0;pointer-events:none;}
+.oocx-lbl{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;
+  color:var(--ftnt-red);user-select:none;font-variant-numeric:tabular-nums;}
+.oocx-lbl:after{content:"";width:0;height:0;border-left:4.5px solid var(--ftnt-red);
+  border-top:3.5px solid transparent;border-bottom:3.5px solid transparent;transition:transform .15s;}
+.oocx-cb:checked ~ .oocx-lbl:after{transform:rotate(90deg);}
+.oocx-lbl:hover{text-decoration:underline;}
+.oocx-cb:focus-visible ~ .oocx-lbl{outline:2px solid var(--ftnt-red);outline-offset:2px;border-radius:3px;}
+tr.oocx-row > td{padding:0 14px 12px;background:var(--ftnt-lg);border-bottom:1px solid var(--ftnt-border);}
+section.rs.alt tr.oocx-row > td{background:#E4E4E4;}
+.oocx-body{display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  border-left:3px solid var(--ftnt-red);padding:10px 0 2px 11px;}
+.oocx-cap{font-size:10.5px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;
+  color:var(--ftnt-text-2);width:100%;margin-bottom:2px;}
+@supports selector(tr:has(input:checked)){
+  tr.oocx-row{display:none;}
+  tr.oocx-head:has(.oocx-cb:checked) + tr.oocx-row{display:table-row;}
+}
+/* zebra striping is meaningless once detail rows interleave */
+table.dt tbody tr.oocx-head:nth-child(even) td,
+table.dt tbody tr.oocx-head:nth-child(odd) td{background:#fff;}
+
 footer.rf{background:#fff;padding:34px 0 44px;}
 .fbar{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ftnt-text-3);
   padding-bottom:18px;border-bottom:1px solid var(--ftnt-lg);}
@@ -265,10 +292,14 @@ footer.rf{background:#fff;padding:34px 0 44px;}
   table.dt{break-inside:auto;}
   table.dt tr{break-inside:avoid;}
   section.rs h2{break-after:avoid;}
-  /* nothing hidden in a printed deliverable: force every affected-device list open */
+  /* nothing hidden in a printed deliverable: force every drill down open */
   .advx-lbl{display:none !important;}
   .advx-body{display:flex !important;background:#F5F5F5 !important;margin-top:6px;}
   .serial{border:1px solid #D8D8D8;break-inside:avoid;}
+  tr.oocx-row{display:table-row !important;}
+  tr.oocx-row > td{background:#F5F5F5 !important;}
+  .oocx-lbl:after{display:none;}
+  .oocx-lbl{color:#DA291C;}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
 }
 @media(max-width:760px){
@@ -691,6 +722,16 @@ function lookupLifecycle(model,index){
 const DAY = 86400000;
 function todayUTC(){const n = new Date();return new Date(Date.UTC(n.getFullYear(),n.getMonth(),n.getDate()));}
 
+/* Shared ordering for out-of-contract unit lists: units with no coverage record at
+   all first, then the longest expired, since that is the order to work them in. */
+function sortLapsed(rows){
+  return (rows||[]).slice().sort((a,b) => {
+    const ka = a.expLabel ? -Infinity : a.expiration.getTime();
+    const kb = b.expLabel ? -Infinity : b.expiration.getTime();
+    return ka - kb || String(a.serialNumber).localeCompare(b.serialNumber);
+  });
+}
+
 /* Software lifecycle: aggregate by firmware train, joined to the account assets by serial. */
 function analyzeSoftware(sw, unitIndex, today){
   if(!sw) return null;
@@ -702,12 +743,12 @@ function analyzeSoftware(sw, unitIndex, today){
     let t = byTrain.get(r.train);
     if(!t){
       t = {train:r.train, count:0, endOfEngineering:r.endOfEngineering, endOfSupport:r.endOfSupport,
-           models:new Set(), lapsedUnits:0};
+           models:new Set(), lapsedUnits:0, lapsedRows:[]};
       byTrain.set(r.train,t);
     }
     t.count++;
     if(r.productModel) t.models.add(r.productModel);
-    if(unit && (unit.expLabel || unit.expiration < today)) t.lapsedUnits++;
+    if(unit && (unit.expLabel || unit.expiration < today)){ t.lapsedUnits++; t.lapsedRows.push(unit); }
   }
   const trains = Array.from(byTrain.values()).map(t => {
     const eos = t.endOfSupport, eoe = t.endOfEngineering;
@@ -720,6 +761,7 @@ function analyzeSoftware(sw, unitIndex, today){
       else { tier = "ok"; tierLabel = "Supported"; }
     }
     return {...t, models:Array.from(t.models).sort(), modelCount:t.models.size,
+            lapsedList: sortLapsed(t.lapsedRows),
             eosUrgent: !!eos && (eos - today)/DAY <= 365,
             eosMonths: eos ? (eos - today)/DAY/30.4375 : null, tier, tierLabel};
   }).sort((a,b) => {
@@ -826,12 +868,13 @@ function analyze(parsed, lcIndex, extras){
     quarters.set(r.quarter,(quarters.get(r.quarter)||0)+1);
 
     let m = byModel.get(r.productModel);
-    if(!m){ m = {model:r.productModel,count:0,expired:0,noCoverage:0,active:0,oldest:null,newest:null,sites:new Set()};
+    if(!m){ m = {model:r.productModel,count:0,expired:0,noCoverage:0,active:0,oldest:null,newest:null,
+                 sites:new Set(),lapsedRows:[]};
             byModel.set(r.productModel,m); }
     m.count++;
     if(r.site) m.sites.add(r.site);
-    if(r.expLabel) m.noCoverage++;
-    else if(r.expiration < today) m.expired++;
+    if(r.expLabel){ m.noCoverage++; m.lapsedRows.push(r); }
+    else if(r.expiration < today){ m.expired++; m.lapsedRows.push(r); }
     else m.active++;
     if(r.registration){
       if(!m.oldest || r.registration < m.oldest) m.oldest = r.registration;
@@ -856,7 +899,7 @@ function analyze(parsed, lcIndex, extras){
       tierLabel = eoo < today ? "No longer orderable" : "Supported";
     }
     return {...m, sites: m.sites.size, pct: total ? m.count/total*100 : 0,
-            lapsed: m.expired + m.noCoverage,
+            lapsed: m.expired + m.noCoverage, lapsedList: sortLapsed(m.lapsedRows),
             endOfOrder: eoo, lastServiceExtension: lse, endOfSupport: eos,
             eosMonths: eos ? (eos - today)/DAY/30.4375 : null,
             // "highlight" = End of Support already passed or arriving inside 12 months
@@ -928,6 +971,27 @@ function fmtDatePlain(d){
 }
 function pct(n){return (Math.round(n*10)/10).toFixed(n % 1 === 0 ? 0 : 1)+"%";}
 function plural(n,s,p){return n===1 ? s : (p || s+"s");}
+
+/* Out-of-contract drill down. The count cell becomes a toggle and the unit list
+   renders in a full width row underneath, because the numeric column is far too
+   narrow to hold serial chips without distorting the table. */
+function oocCell(idPrefix, i, count){
+  if(!count) return `<td class="num" style="color:#969696;">0</td>`;
+  const id = idPrefix+"-"+i;
+  return `<td class="num oocx-cell"><input class="oocx-cb" type="checkbox" id="${id}">`
+       + `<label class="oocx-lbl" for="${id}" title="Show the units that are out of contract">${count}</label></td>`;
+}
+function oocRow(cols, units, caption){
+  if(!units || !units.length) return "";
+  return `<tr class="oocx-row"><td colspan="${cols}">
+    <div class="oocx-body">
+      <span class="oocx-cap">${esc(caption)}</span>
+      ${units.map(u => `<span class="serial risk">
+        <b>${esc(u.serialNumber)}</b>
+        <em>${u.site ? esc(u.site)+" &middot; " : ""}${u.expLabel ? esc(u.expLabel.toLowerCase()) : "expired "+fmtDatePlain(u.expiration)}</em>
+      </span>`).join("")}
+    </div></td></tr>`;
+}
 
 /* Official Fortinet Grid symbol. Path geometry taken from the bundled
    FTNT_PPT_16x9_Light_Template.pptx (ppt/media/image12.svg) rather than redrawn,
@@ -1020,7 +1084,7 @@ function sectionSoftware(a){
         </tr>
       </thead>
       <tbody>
-        ${sw.trains.map(t => {
+        ${sw.trains.map((t,i) => {
           const eosCell = t.eosUrgent
             ? `style="white-space:nowrap;color:#DA291C;font-weight:700;background:#FBE9E8;"`
             : `style="white-space:nowrap;"`;
@@ -1033,22 +1097,23 @@ function sectionSoftware(a){
           }
           const share = sw.rowCount ? t.count/sw.rowCount*100 : 0;
           return `
-        <tr>
+        <tr class="oocx-head">
           <td class="model">${esc(t.train)}</td>
           <td class="num">${t.count}</td>
           <td class="num">${pct(share)}</td>
-          <td class="num" style="${t.lapsedUnits > 0 ? "color:#DA291C;font-weight:600;" : "color:#969696;"}">${t.lapsedUnits || "0"}</td>
+          ${oocCell("swooc", i, t.lapsedUnits)}
           <td style="white-space:nowrap;${t.endOfEngineering && t.endOfEngineering < a.today ? "color:#646464;" : ""}">${fmtDate(t.endOfEngineering)}</td>
           <td ${eosCell}>${fmtDate(t.endOfSupport)}</td>
           <td class="num">${runway}</td>
           <td>${TIER_PILL[t.tier] || TIER_PILL.unknown}</td>
-        </tr>`;}).join("")}
+        </tr>
+        ${oocRow(8, t.lapsedList, t.train+" units out of contract")}`;}).join("")}
       </tbody>
     </table>
     <p class="note" style="margin-top:12px;color:#969696;font-size:11.5px;">Ordered by End of Support date, latest first.
       Dates shaded red are already past or fall inside the next twelve months. "Out of contract" counts units on that
       train whose support coverage has expired or is missing, which is the group that cannot be upgraded through normal
-      support channels.</p>
+      support channels; select the number to list those serial numbers.</p>
 
     ${urgentTrains.length ? `<div class="callout"><strong>${urgentTrains.length} ${plural(urgentTrains.length,"train")}
       ${urgentTrains.length===1 ? "needs" : "need"} an upgrade decision:</strong>
@@ -1515,7 +1580,7 @@ function renderReport(a, meta){
         </tr>
       </thead>
       <tbody>
-        ${a.lifecycleSorted.map(m => {
+        ${a.lifecycleSorted.map((m,i) => {
           // No announced end of life is good news, so it reads green rather than as a gap.
           const noEol = !m.endOfSupport;
           const eosCell = noEol
@@ -1535,22 +1600,24 @@ function renderReport(a, meta){
             runway = `<span style="color:#3CB17E;font-weight:600;">No EOL announced</span>`;
           }
           return `
-        <tr>
+        <tr class="oocx-head">
           <td class="model">${esc(m.model)}</td>
           <td class="num">${m.count}</td>
           <td class="num">${pct(m.pct)}</td>
-          <td class="num" style="${m.lapsed > 0 ? "color:#DA291C;font-weight:600;" : "color:#969696;"}">${m.lapsed || "0"}</td>
+          ${oocCell("hwooc", i, m.lapsed)}
           <td style="white-space:nowrap;">${milestone(m.endOfOrder)}</td>
           <td style="white-space:nowrap;">${milestone(m.lastServiceExtension)}</td>
           <td ${eosCell}>${eosText}</td>
           <td class="num">${runway}</td>
-        </tr>`;}).join("")}
+        </tr>
+        ${oocRow(8, m.lapsedList, m.model+" units out of contract")}`;}).join("")}
       </tbody>
     </table>
     <p class="note" style="margin-top:12px;color:#969696;font-size:11.5px;">Ordered by End of Support date, soonest first,
       so anything already past sits at the top. Dates shaded red are already past or fall inside the next twelve months.
       Models shaded green have no announced end of life, which is the best position to be in. "Runway" is the time
-      remaining until End of Support. "Out of contract" counts units of that model with expired or missing coverage.</p>
+      remaining until End of Support. "Out of contract" counts units of that model with expired or missing coverage;
+      select the number to list those serial numbers.</p>
     ${riskModels.length ? `
     <div class="pcgrid">
       <div class="pcard r">
@@ -1795,10 +1862,28 @@ function closeModal(){ $("rss-modal").classList.remove("on"); }
 $("btn-rss").addEventListener("click", openModal);
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", closeModal));
 $("rss-modal").addEventListener("click", e => { if(e.target === $("rss-modal")) closeModal(); });
+document.addEventListener("keydown", e => { if(e.key === "Escape") closeModal(); });
+
+/* Open the feed in a centred popup rather than a new tab, so the builder stays
+   on screen behind it and the paste box is still visible. Matches the behaviour
+   of the original Asset Report Cleanup plugin. */
+function openFeedWindow(feedUrl){
+  const screenLeft = window.screenLeft ?? window.screenX ?? 0;
+  const screenTop = window.screenTop ?? window.screenY ?? 0;
+  const vw = window.innerWidth || document.documentElement.clientWidth || screen.width;
+  const vh = window.innerHeight || document.documentElement.clientHeight || screen.height;
+  const left = Math.max(0, screenLeft + Math.round((vw - 760) / 2));
+  const top = Math.max(0, screenTop + Math.round((vh - 720) / 2));
+  const features = ["width=760","height=720","left="+left,"top="+top,"popup=yes",
+                    "noopener=yes","noreferrer=yes","resizable=yes","scrollbars=yes"].join(",");
+  const popup = window.open(feedUrl,"_blank",features);
+  if(popup && typeof popup.focus === "function") popup.focus();
+  return popup;
+}
 
 $("btn-openfeed").addEventListener("click", () => {
-  window.open(HARDWARE_FEED_URL,"_blank","noopener");
-  setMsg($("rss-msg"),"info","Select all of the XML in that tab, copy it, then paste it below.",8000);
+  openFeedWindow(HARDWARE_FEED_URL);
+  setMsg($("rss-msg"),"info","Select all of the XML in that window, copy it, then close it. The paste box is still here waiting.",8000);
 });
 $("btn-clip").addEventListener("click", async () => {
   try{
