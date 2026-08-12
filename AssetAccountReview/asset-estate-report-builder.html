@@ -84,6 +84,18 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 .summ dd{font-size:16px;font-weight:600;color:#000;overflow-wrap:anywhere;}
 .note{font-size:12px;color:var(--ftnt-text-3);line-height:1.6;}
 
+.steplist{display:flex;flex-direction:column;gap:9px;}
+.stepitem{display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border:1px solid var(--ftnt-border);
+  border-radius:6px;cursor:pointer;transition:background .13s,border-color .13s;}
+.stepitem:hover{background:var(--ftnt-lg);}
+.stepitem input{margin-top:3px;flex:0 0 auto;}
+.stepitem .stxt{flex:1;min-width:0;}
+.stepitem .stt{font-size:13px;font-weight:700;color:#000;margin-bottom:3px;}
+.stepitem .stp{font-size:12px;line-height:1.55;color:var(--ftnt-text-2);}
+.stepitem:has(input:not(:checked)){opacity:.5;}
+.stepitem:has(input:not(:checked)) .stt{text-decoration:line-through;}
+.steplist .empty{font-size:13px;color:var(--ftnt-text-3);padding:6px 2px;}
+
 /* modal */
 .mbg{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:200;display:none;align-items:center;justify-content:center;padding:24px;}
 .mbg.on{display:flex;}
@@ -413,6 +425,15 @@ footer.rf{background:#fff;padding:34px 0 44px;}
         <button id="btn-clear-opt" class="btn bs" type="button">Clear optional inputs</button>
       </div>
       <p id="opt-msg" class="msg"></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>Bottom line steps</h2><span class="spacer" style="flex:1"></span><span id="steps-pill" class="pill p-grey">Load a workbook first</span></div>
+    <div class="card-b">
+      <p class="intro">These populate the closing "Bottom line and next steps" section. Every step that applies to this
+        account is included by default; clear any that don't fit before generating. Numbering adjusts automatically.</p>
+      <div id="steps-list" class="steplist"></div>
     </div>
   </div>
 
@@ -971,6 +992,7 @@ function fmtDatePlain(d){
 }
 function pct(n){return (Math.round(n*10)/10).toFixed(n % 1 === 0 ? 0 : 1)+"%";}
 function plural(n,s,p){return n===1 ? s : (p || s+"s");}
+function B(v){return "<strong>"+v+"</strong>";}
 
 /* Out-of-contract drill down. The count cell becomes a toggle and the unit list
    renders in a full width row underneath, because the numeric column is far too
@@ -1255,6 +1277,34 @@ const TIER_PILL = {
   unknown:'<span class="pill p-ok">Still supported</span>'
 };
 
+/* Candidate steps for section 09 (Bottom line and next steps). Generated from
+   the analysis so the builder can offer them as a checklist before the report
+   is rendered; only steps whose underlying condition holds are ever offered.
+   Order here is the default order/numbering when everything stays checked. */
+function stepCandidates(a){
+  const lapsedTotal = a.expired + a.noCoverage;
+  const list = [];
+  if(lapsedTotal > 0) list.push({id:"lapsed-split", t:"Separate the lapsed list into in service and retired",
+    p:"Before any renewal is priced, walk the "+B(lapsedTotal+" "+plural(lapsedTotal,"unit"))+" without active coverage and mark each one as still deployed or already retired. That single pass decides what gets renewed, what gets replaced and what should come off the books."});
+  if(a.criticalUnits > 0) list.push({id:"eos-scope", t:"Scope replacement for the past End of Support units",
+    p:"The "+B(a.criticalUnits+" "+plural(a.criticalUnits,"unit"))+" on models past End of Support cannot be put back under contract at any price. Worth sizing the replacement now so it competes for budget on your schedule rather than after a failure."});
+  if(a.eos12Units > 0) list.push({id:"eos12-roadmap", t:"Put the 12 month models on the roadmap",
+    p:"Another "+B(a.eos12Units+" "+plural(a.eos12Units,"unit"))+" reach End of Support inside a year. These are not urgent today, but they are the next budget cycle, and lead times are easier to absorb when they are planned."});
+  if(a.peak) list.push({id:"peak-quarter", t:"Plan around "+esc(a.peak.label),
+    p:B(a.peak.label)+" is the heaviest renewal quarter ahead at "+B(a.peak.count+" "+plural(a.peak.count,"unit"))+". Grouping that volume into one conversation usually lands better commercially than handling it piecemeal."});
+  if(a.vulns && a.vulns.uncoveredDevices > 0) list.push({id:"vuln-uncovered", t:"Prioritise the affected devices that cannot be patched",
+    p:B(a.vulns.uncoveredDevices+" "+plural(a.vulns.uncoveredDevices,"device"))+" match published advisories and have no active coverage. Coverage is what unlocks the firmware that closes them, so these are the ones worth reinstating first regardless of what happens with the rest of the list."});
+  else if(a.vulns && a.vulns.deviceCount > 0) list.push({id:"vuln-schedule", t:"Schedule the firmware upgrades",
+    p:B(a.vulns.deviceCount+" "+plural(a.vulns.deviceCount,"device"))+" match published advisories, and coverage is active on them, so the fixes are already paid for. This is a change window exercise rather than a purchasing one."});
+  if(a.software && (a.software.pastEos > 0 || a.software.eos12 > 0)) list.push({id:"firmware-move", t:"Move the unsupported firmware trains forward",
+    p:B((a.software.pastEos + a.software.eos12)+" "+plural(a.software.pastEos + a.software.eos12,"unit"))+" run firmware that is past End of Support or reaches it inside twelve months. Upgrading is usually the cheapest risk reduction on the table, though it needs change windows and a check that the hardware supports the target release."});
+  list.push({id:"portal-cleanup", t:"Clean up the support portal",
+    p:"Anything confirmed as decommissioned, or permanently out of contract with no plan to renew, should be removed from the FortiCare asset list. Leaving retired serials registered inflates every renewal quote and risk report that gets run off the portal, including this one."});
+  list.push({id:"coterm", t:"Co-term what remains",
+    p:"Once the list reflects only what is actually deployed, aligning the survivors to a common renewal date turns "+B(a.models.length+" separate "+plural(a.models.length,"lifecycle"))+" into one planning cycle."});
+  return list;
+}
+
 function renderReport(a, meta){
   // optional sections 06+ are numbered and banded as they render
   a.S = makeSectionCounter(6, true);
@@ -1306,26 +1356,12 @@ function renderReport(a, meta){
   const riskModels = a.models.filter(m => m.tier==="critical" || m.tier==="high" || m.tier==="watch");
 
   /* ---- recommendation (consultative, Earl voice) ---- */
-  const B = v => "<strong>"+v+"</strong>";
-  const recs = [];
-  if(lapsedTotal > 0) recs.push({n:"Step 01", t:"Separate the lapsed list into in service and retired",
-    p:"Before any renewal is priced, walk the "+B(lapsedTotal+" "+plural(lapsedTotal,"unit"))+" without active coverage and mark each one as still deployed or already retired. That single pass decides what gets renewed, what gets replaced and what should come off the books."});
-  if(a.criticalUnits > 0) recs.push({n:"Step 0"+(recs.length+1), t:"Scope replacement for the past End of Support units",
-    p:"The "+B(a.criticalUnits+" "+plural(a.criticalUnits,"unit"))+" on models past End of Support cannot be put back under contract at any price. Worth sizing the replacement now so it competes for budget on your schedule rather than after a failure."});
-  if(a.eos12Units > 0) recs.push({n:"Step 0"+(recs.length+1), t:"Put the 12 month models on the roadmap",
-    p:"Another "+B(a.eos12Units+" "+plural(a.eos12Units,"unit"))+" reach End of Support inside a year. These are not urgent today, but they are the next budget cycle, and lead times are easier to absorb when they are planned."});
-  if(a.peak) recs.push({n:"Step 0"+(recs.length+1), t:"Plan around "+esc(a.peak.label),
-    p:B(a.peak.label)+" is the heaviest renewal quarter ahead at "+B(a.peak.count+" "+plural(a.peak.count,"unit"))+". Grouping that volume into one conversation usually lands better commercially than handling it piecemeal."});
-  if(a.vulns && a.vulns.uncoveredDevices > 0) recs.push({n:"Step 0"+(recs.length+1), t:"Prioritise the affected devices that cannot be patched",
-    p:B(a.vulns.uncoveredDevices+" "+plural(a.vulns.uncoveredDevices,"device"))+" match published advisories and have no active coverage. Coverage is what unlocks the firmware that closes them, so these are the ones worth reinstating first regardless of what happens with the rest of the list."});
-  else if(a.vulns && a.vulns.deviceCount > 0) recs.push({n:"Step 0"+(recs.length+1), t:"Schedule the firmware upgrades",
-    p:B(a.vulns.deviceCount+" "+plural(a.vulns.deviceCount,"device"))+" match published advisories, and coverage is active on them, so the fixes are already paid for. This is a change window exercise rather than a purchasing one."});
-  if(a.software && (a.software.pastEos > 0 || a.software.eos12 > 0)) recs.push({n:"Step 0"+(recs.length+1), t:"Move the unsupported firmware trains forward",
-    p:B((a.software.pastEos + a.software.eos12)+" "+plural(a.software.pastEos + a.software.eos12,"unit"))+" run firmware that is past End of Support or reaches it inside twelve months. Upgrading is usually the cheapest risk reduction on the table, though it needs change windows and a check that the hardware supports the target release."});
-  recs.push({n:"Step 0"+(recs.length+1), t:"Clean up the support portal",
-    p:"Anything confirmed as decommissioned, or permanently out of contract with no plan to renew, should be removed from the FortiCare asset list. Leaving retired serials registered inflates every renewal quote and risk report that gets run off the portal, including this one."});
-  recs.push({n:"Step 0"+(recs.length+1), t:"Co-term what remains",
-    p:"Once the list reflects only what is actually deployed, aligning the survivors to a common renewal date turns "+B(a.models.length+" separate "+plural(a.models.length,"lifecycle"))+" into one planning cycle."});
+  // steps are chosen in the builder; meta.excludedStepIds holds the ids the
+  // user cleared. Numbering is assigned here, after filtering, so it always
+  // runs 01..N with no gaps regardless of what got left out.
+  const excludedSteps = meta.excludedStepIds || new Set();
+  const recs = stepCandidates(a).filter(c => !excludedSteps.has(c.id))
+    .map((c,i) => ({n:"Step "+String(i+1).padStart(2,"0"), t:c.t, p:c.p}));
 
   /* open questions, driven by what the data cannot answer on its own */
   const questions = [];
@@ -1706,6 +1742,9 @@ ${notesHtml}
 const $ = id => document.getElementById(id);
 let parsed = null, selectedFile = null, msgTimer = null;
 let softwareData = null, vulnData = null;
+// ids of section 09 steps the user has cleared in the "Bottom line steps" card;
+// keyed by stepCandidates() id so a choice survives re-generating candidates.
+let excludedStepIds = new Set();
 
 function currentExtras(){
   return {software: softwareData, vulns: vulnData, notes: $("in-notes").value};
@@ -1760,6 +1799,46 @@ function renderSummary(){
   $("state-pill").textContent = "Workbook loaded";
 }
 
+/* Section 09 step checklist. Recomputed whenever the asset export, optional
+   workbooks or lifecycle feed change, since which steps are candidates at all
+   depends on that data. Checked state is kept in excludedStepIds by id, so a
+   choice survives the candidate list changing shape. */
+function renderStepPicker(){
+  const wrap = $("steps-list");
+  const pill = $("steps-pill");
+  if(!parsed){
+    wrap.innerHTML = "";
+    pill.className = "pill p-grey";
+    pill.textContent = "Load a workbook first";
+    return;
+  }
+  const idx = lifecycle ? buildLifecycleIndex(lifecycle.rows) : null;
+  const a = analyze(parsed, idx, currentExtras());
+  const candidates = stepCandidates(a);
+  if(!candidates.length){
+    wrap.innerHTML = `<p class="empty">No steps apply to this account yet.</p>`;
+    pill.className = "pill p-grey";
+    pill.textContent = "0 of 0 included";
+    return;
+  }
+  wrap.innerHTML = candidates.map(c => `
+    <label class="stepitem">
+      <input type="checkbox" data-step-id="${esc(c.id)}" ${excludedStepIds.has(c.id) ? "" : "checked"}>
+      <span class="stxt"><span class="stt">${esc(c.t)}</span><span class="stp">${c.p}</span></span>
+    </label>`).join("");
+  wrap.querySelectorAll("input[data-step-id]").forEach(cb => {
+    cb.addEventListener("change", () => {
+      if(cb.checked) excludedStepIds.delete(cb.dataset.stepId); else excludedStepIds.add(cb.dataset.stepId);
+      const total = candidates.length;
+      const included = total - Array.from(wrap.querySelectorAll("input[data-step-id]")).filter(x => !x.checked).length;
+      pill.textContent = included+" of "+total+" included";
+    });
+  });
+  const included = candidates.filter(c => !excludedStepIds.has(c.id)).length;
+  pill.className = "pill p-ok";
+  pill.textContent = included+" of "+candidates.length+" included";
+}
+
 $("in-file").addEventListener("change", e => {
   const f = e.target.files && e.target.files[0];
   e.target.value = "";
@@ -1770,10 +1849,11 @@ $("in-file").addEventListener("change", e => {
   readWorkbook(f).then(p => {
     parsed = p;
     renderSummary();
+    renderStepPicker();
     syncState();
     setMsg($("msg"),"ok","Read "+p.rows.length+" units from “"+p.sheetName+"”."+(p.skipped ? " "+p.skipped+" incomplete row"+(p.skipped===1?"":"s")+" skipped." : ""),6000);
   }).catch(err => {
-    parsed = null; renderSummary(); syncState();
+    parsed = null; renderSummary(); renderStepPicker(); syncState();
     setMsg($("msg"),"err",err.message || "That workbook could not be read.");
   });
 });
@@ -1791,11 +1871,13 @@ function wireOptionalFile(inputId, chipId, reader, label, assign){
       assign(res);
       $(chipId).textContent = f.name;
       renderOptPill();
+      renderStepPicker();
       setMsg($("opt-msg"),"ok","Read "+res.rows.length+" "+label+" rows from “"+res.sheetName+"”.",6000);
     }).catch(err => {
       assign(null);
       $(chipId).textContent = "";
       renderOptPill();
+      renderStepPicker();
       setMsg($("opt-msg"),"err",err.message || "That workbook could not be read.");
     });
   });
@@ -1807,7 +1889,7 @@ $("btn-clear-opt").addEventListener("click", () => {
   softwareData = null; vulnData = null;
   $("in-notes").value = ""; $("in-notes-title").value = ""; $("in-notes-heading").value = "";
   $("chip-software").textContent = ""; $("chip-vulns").textContent = "";
-  clearMsg($("opt-msg")); renderOptPill();
+  clearMsg($("opt-msg")); renderOptPill(); renderStepPicker();
 });
 
 function build(){
@@ -1815,7 +1897,8 @@ function build(){
   const idx = lifecycle ? buildLifecycleIndex(lifecycle.rows) : null;
   const a = analyze(parsed, idx, currentExtras());
   const meta = {customer: $("in-customer").value.trim(), preparedBy: $("in-prepared").value.trim(),
-                notesTitle: $("in-notes-title").value.trim(), notesHeading: $("in-notes-heading").value.trim()};
+                notesTitle: $("in-notes-title").value.trim(), notesHeading: $("in-notes-heading").value.trim(),
+                excludedStepIds: excludedStepIds};
   $("rep-body").innerHTML = renderReport(a, meta);
   $("rep-label").textContent = meta.customer+" · Asset Account Review";
   document.title = meta.customer+" - Asset Account Review";
@@ -1828,7 +1911,7 @@ $("btn-build-top").addEventListener("click", build);
 $("btn-clear").addEventListener("click", () => {
   parsed = null; selectedFile = null;
   $("in-customer").value = ""; $("in-prepared").value = ""; $("filechip").textContent = "";
-  clearMsg($("msg")); renderSummary(); syncState();
+  clearMsg($("msg")); renderSummary(); renderStepPicker(); syncState();
 });
 
 $("btn-back").addEventListener("click", () => {
@@ -1901,6 +1984,7 @@ $("btn-import").addEventListener("click", () => {
     lifecycle = parseLifecycleRss($("rss-text").value);
     renderLifecyclePill();
     renderSummary();
+    renderStepPicker();
     setMsg($("rss-msg"),"ok","Imported "+lifecycle.rows.length+" models from the lifecycle feed.",5000);
     setTimeout(closeModal, 900);
   }catch(err){
@@ -1909,13 +1993,14 @@ $("btn-import").addEventListener("click", () => {
 });
 $("btn-lcclear").addEventListener("click", () => {
   lifecycle = null; $("rss-text").value = "";
-  renderLifecyclePill(); renderSummary();
+  renderLifecyclePill(); renderSummary(); renderStepPicker();
   setMsg($("rss-msg"),"info","Lifecycle data cleared.",4000);
 });
 
 renderLifecyclePill();
 renderOptPill();
 renderSummary();
+renderStepPicker();
 syncState();
 </script>
 </body>
